@@ -2,50 +2,52 @@ import streamlit as st
 import numpy as np
 from PIL import Image
 import os
-import random
 
-# Sidebar: show TensorFlow version if available
+# Detect TensorFlow availability and import preprocessing helpers if present.
 try:
-    import tensorflow as _tf
-    tf_version = _tf.__version__
+    import tensorflow as tf
+    from tensorflow.keras.applications.efficientnet import preprocess_input
+    from tensorflow.keras.preprocessing import image as keras_image
+    TF_AVAILABLE = True
+    TF_VERSION = tf.__version__
 except Exception:
-    tf_version = "not installed"
-st.sidebar.write(f"TensorFlow version: {tf_version}")
+    tf = None
+    preprocess_input = None
+    keras_image = None
+    TF_AVAILABLE = False
+    TF_VERSION = "not installed"
+
+st.sidebar.write(f"TensorFlow version: {TF_VERSION}")
 
 # Class names used by the app
 class_names = ['cardboard', 'glass', 'metal', 'paper', 'plastic', 'trash']
 
 
-# Load model with error handling and graceful fallback when TensorFlow or the
-# model file is not available. Returns a dict describing how to predict.
 @st.cache_resource
 def load_model():
+    """Load the TF model when available, otherwise return a mock predictor.
+
+    Returns a dict: { 'type': 'tf'|'mock', 'model' | 'predict_fn': ... }
+    """
     model_path = "garbage_classifier_efficientnetv2b2.keras"
-    try:
-        import tensorflow as tf
-        from tensorflow.keras.applications.efficientnet import preprocess_input
-        from tensorflow.keras.preprocessing import image
+    if TF_AVAILABLE:
+        try:
+            if os.path.exists(model_path):
+                model = tf.keras.models.load_model(model_path)
+                st.sidebar.success("✅ Model loaded successfully!")
+                return {"type": "tf", "model": model}
+            else:
+                st.sidebar.warning("⚠️ Model file not found — using demo fallback predictions.")
+        except Exception as e:
+            st.sidebar.error(f"❌ Error loading model: {e}")
 
-        if os.path.exists(model_path):
-            model = tf.keras.models.load_model(model_path)
-            st.sidebar.success("✅ Model loaded successfully!")
-            return {"use_tf": True, "tf_model": model, "preprocess_input": preprocess_input, "image_module": image}
-        else:
-            st.sidebar.warning("⚠️ Model file not found — running with demo fallback model.")
-            def mock_predict(x, verbose=0):
-                batch = x.shape[0]
-                probs = np.random.dirichlet(np.ones(len(class_names)), size=batch)
-                return probs
-            return {"use_tf": False, "predict_fn": mock_predict}
+    # Fallback predictor
+    def mock_predict(x, verbose=0):
+        batch = x.shape[0]
+        probs = np.random.dirichlet(np.ones(len(class_names)), size=batch)
+        return probs
 
-    except Exception as e:
-        # TensorFlow import failed or other error — provide a lightweight fallback
-        st.sidebar.warning(f"⚠️ TensorFlow not available — running with demo fallback. ({e})")
-        def mock_predict(x, verbose=0):
-            batch = x.shape[0]
-            probs = np.random.dirichlet(np.ones(len(class_names)), size=batch)
-            return probs
-        return {"use_tf": False, "predict_fn": mock_predict}
+    return {"type": "mock", "predict_fn": mock_predict}
 
 
 model = load_model()
@@ -66,16 +68,18 @@ if image_input is not None and model is not None:
 
     with st.spinner("🔍 Analyzing..."):
         img_resized = img.resize((224, 224))
-        if model.get("use_tf"):
-            image_module = model.get("image_module")
-            preprocess_input = model.get("preprocess_input")
-            img_array = image_module.img_to_array(img_resized)
+
+        if model.get("type") == "tf":
+            # TensorFlow model path
+            img_array = keras_image.img_to_array(img_resized)
             img_array = preprocess_input(img_array)
             img_array = np.expand_dims(img_array, axis=0)
-            predictions = model.get("tf_model").predict(img_array, verbose=0)
+            predictions = model.get("model").predict(img_array, verbose=0)
         else:
+            # Demo/mocked predictions path
             img_array = np.expand_dims(np.array(img_resized).astype(np.float32), axis=0)
             predictions = model.get("predict_fn")(img_array)
+            st.info("Using demo fallback predictions (no model file or TensorFlow).")
         predicted_class_idx = np.argmax(predictions)
         predicted_class = class_names[predicted_class_idx]
         confidence = float(predictions[0][predicted_class_idx])
