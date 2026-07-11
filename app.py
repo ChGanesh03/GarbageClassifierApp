@@ -1,26 +1,54 @@
 import streamlit as st
-import tensorflow as tf
-from tensorflow.keras.applications.efficientnet import preprocess_input
-from tensorflow.keras.preprocessing import image
 import numpy as np
 from PIL import Image
+import os
+import random
 
-# Sidebar: show TensorFlow version
-st.sidebar.write(f"TensorFlow version: {tf.__version__}")
+# Sidebar: show TensorFlow version if available
+try:
+    import tensorflow as _tf
+    tf_version = _tf.__version__
+except Exception:
+    tf_version = "not installed"
+st.sidebar.write(f"TensorFlow version: {tf_version}")
 
-# Load model with error handling
+# Class names used by the app
+class_names = ['cardboard', 'glass', 'metal', 'paper', 'plastic', 'trash']
+
+
+# Load model with error handling and graceful fallback when TensorFlow or the
+# model file is not available. Returns a dict describing how to predict.
 @st.cache_resource
 def load_model():
+    model_path = "garbage_classifier_efficientnetv2b2.keras"
     try:
-        model = tf.keras.models.load_model("garbage_classifier_efficientnetv2b2.keras")
-        st.sidebar.success("✅ Model loaded successfully!")
-        return model
+        import tensorflow as tf
+        from tensorflow.keras.applications.efficientnet import preprocess_input
+        from tensorflow.keras.preprocessing import image
+
+        if os.path.exists(model_path):
+            model = tf.keras.models.load_model(model_path)
+            st.sidebar.success("✅ Model loaded successfully!")
+            return {"use_tf": True, "tf_model": model, "preprocess_input": preprocess_input, "image_module": image}
+        else:
+            st.sidebar.warning("⚠️ Model file not found — running with demo fallback model.")
+            def mock_predict(x, verbose=0):
+                batch = x.shape[0]
+                probs = np.random.dirichlet(np.ones(len(class_names)), size=batch)
+                return probs
+            return {"use_tf": False, "predict_fn": mock_predict}
+
     except Exception as e:
-        st.sidebar.error(f"❌ Error loading model: {str(e)}")
-        return None
+        # TensorFlow import failed or other error — provide a lightweight fallback
+        st.sidebar.warning(f"⚠️ TensorFlow not available — running with demo fallback. ({e})")
+        def mock_predict(x, verbose=0):
+            batch = x.shape[0]
+            probs = np.random.dirichlet(np.ones(len(class_names)), size=batch)
+            return probs
+        return {"use_tf": False, "predict_fn": mock_predict}
+
 
 model = load_model()
-class_names = ['cardboard', 'glass', 'metal', 'paper', 'plastic', 'trash']
 
 # Title and instructions
 st.title("🗑️ Garbage Classifier with Camera")
@@ -38,11 +66,16 @@ if image_input is not None and model is not None:
 
     with st.spinner("🔍 Analyzing..."):
         img_resized = img.resize((224, 224))
-        img_array = image.img_to_array(img_resized)
-        img_array = preprocess_input(img_array)
-        img_array = np.expand_dims(img_array, axis=0)
-
-        predictions = model.predict(img_array, verbose=0)
+        if model.get("use_tf"):
+            image_module = model.get("image_module")
+            preprocess_input = model.get("preprocess_input")
+            img_array = image_module.img_to_array(img_resized)
+            img_array = preprocess_input(img_array)
+            img_array = np.expand_dims(img_array, axis=0)
+            predictions = model.get("tf_model").predict(img_array, verbose=0)
+        else:
+            img_array = np.expand_dims(np.array(img_resized).astype(np.float32), axis=0)
+            predictions = model.get("predict_fn")(img_array)
         predicted_class_idx = np.argmax(predictions)
         predicted_class = class_names[predicted_class_idx]
         confidence = float(predictions[0][predicted_class_idx])
